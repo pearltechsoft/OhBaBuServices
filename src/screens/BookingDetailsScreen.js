@@ -4,7 +4,7 @@
  * Displays full details of a single order and allows the provider to:
  *   • Accept  → PATCH /ohbabu/orders/{orderId}/accept
  *   • Reject  → PATCH /ohbabu/orders/status/{orderId}  body: "Cancelled"
- *   • Suggest → opens PublishAvailabilityScreen (provider suggests new slots)
+ *   • Suggest → navigates to PublishAvailabilityScreen (provider suggests new slots)
  *   • Feedback → opens FeedbackScreen modal
  *
  * The `order` prop is an OrdersDTO returned by fetchOrdersByAgent.
@@ -12,7 +12,7 @@
  * The `onOrderUpdated` prop triggers a list refresh after an action.
  */
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -26,10 +26,10 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import FeedbackScreen from './FeedbackScreen';
-import PublishAvailabilityScreen from './PublishAvailabilityScreen';
-import { acceptOrder, changeOrderStatus } from '../../src/utils/api';
+import { acceptOrder, changeOrderStatus, fetchSlotById } from '../../src/utils/api';
 
 // ─── Colour tokens ─────────────────────────────────────────────────────────────
 const COLORS = {
@@ -65,21 +65,95 @@ function formatDate(dateStr) {
   }
 }
 
+function formatTime(timeStr) {
+  if (!timeStr) return '—';
+  try {
+    return new Date(timeStr).toLocaleTimeString('en-IN', {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch {
+    return timeStr;
+  }
+}
+
 // ─── Component ────────────────────────────────────────────────────────────────
-export default function BookingDetailsScreen({ order, onBack, onOrderUpdated }) {
+export default function BookingDetailsScreen({
+  order,
+  navigation,
+  onBack,
+  onOrderUpdated,
+}) {
   const [selectedHour, setSelectedHour] = useState('1');
   const [selectedMinute, setSelectedMinute] = useState('00');
-  const [showAvailability, setShowAvailability] = useState(false);
   const [feedbackVisible, setFeedbackVisible] = useState(false);
   const [rejectModalVisible, setRejectModalVisible] = useState(false);
   const [rejectReason, setRejectReason] = useState('');
   const [actionLoading, setActionLoading] = useState(false);
+  const [slotDetails, setSlotDetails] = useState(null);
+  const [slotLoading, setSlotLoading] = useState(true);
+  const [slotError, setSlotError] = useState('');
+  const currentOrder = order;
+  const slot = slotDetails || order;
+  const providerId = navigation?.route?.params?.providerId
+    || order?.providerId || order?.providerid || order?.agentid || order?.agentId;
+  const orderId = navigation?.route?.params?.orderId || order?.id || order?.orderId;
+
+  useEffect(() => {
+    let active = true;
+
+    async function loadSlotDetails() {
+      setSlotLoading(true);
+      setSlotError('');
+      setSlotDetails(null);
+      const routeParams = navigation?.route?.params || {};
+      const providerFromOrder = order?.providerId || order?.providerid
+        || order?.agentid || order?.agentId;
+      const slotFromOrder = order?.slotId || order?.slotid
+        || order?.providerSlotId || order?.providerslotid || order?.slot?.id;
+      let providerFromStorage = '';
+      try {
+        providerFromStorage = await AsyncStorage.getItem('agencyId')
+          || await AsyncStorage.getItem('username');
+      } catch (err) {
+        if (active) {
+          setSlotError(err.message || 'Unable to read the provider session.');
+          setSlotLoading(false);
+        }
+        return;
+      }
+      const providerId = routeParams.providerId || providerFromOrder || providerFromStorage;
+      const slotId = routeParams.slotId || routeParams.orderId || slotFromOrder;
+
+      if (!providerId || !slotId) {
+        if (active) {
+          setSlotError('Slot details are unavailable for this booking.');
+          setSlotLoading(false);
+        }
+        return;
+      }
+
+      try {
+        const data = await fetchSlotById(providerId, slotId);
+        if (active) setSlotDetails(data);
+      } catch (err) {
+        if (active) setSlotError(err.message || 'Failed to load slot details.');
+      } finally {
+        if (active) setSlotLoading(false);
+      }
+    }
+
+    loadSlotDetails();
+    return () => {
+      active = false;
+    };
+  }, [navigation, order]);
 
   // ── Accept ──────────────────────────────────────────────────────────────────
   async function handleAccept() {
     Alert.alert(
       'Accept Booking',
-      `Accept booking #${order.id}?`,
+      `Accept booking #${orderId}?`,
       [
         { text: 'Cancel', style: 'cancel' },
         {
@@ -87,8 +161,8 @@ export default function BookingDetailsScreen({ order, onBack, onOrderUpdated }) 
           onPress: async () => {
             setActionLoading(true);
             try {
-              await acceptOrder(order.id);
-              Alert.alert('Success', `Booking #${order.id} accepted.`, [
+              await acceptOrder(orderId);
+              Alert.alert('Success', `Booking #${orderId} accepted.`, [
                 { text: 'OK', onPress: onOrderUpdated },
               ]);
             } catch (err) {
@@ -114,10 +188,10 @@ export default function BookingDetailsScreen({ order, onBack, onOrderUpdated }) 
     try {
       // Change status to Cancelled; the reason is stored in comments via
       // the full order update if needed, but the primary action is status change.
-      await changeOrderStatus(order.id, 'Cancelled');
+      await changeOrderStatus(orderId, 'Cancelled');
       setRejectModalVisible(false);
       setRejectReason('');
-      Alert.alert('Rejected', `Booking #${order.id} has been rejected.`, [
+      Alert.alert('Rejected', `Booking #${orderId} has been rejected.`, [
         { text: 'OK', onPress: onOrderUpdated },
       ]);
     } catch (err) {
@@ -125,18 +199,6 @@ export default function BookingDetailsScreen({ order, onBack, onOrderUpdated }) 
     } finally {
       setActionLoading(false);
     }
-  }
-
-  // ── Show Publish Availability for Suggest flow ──────────────────────────────
-  if (showAvailability) {
-    return (
-      <PublishAvailabilityScreen
-        order={order}
-        onBack={() => setShowAvailability(false)}
-        onClose={onBack}
-        onPublished={onOrderUpdated}
-      />
-    );
   }
 
   // ── Render ──────────────────────────────────────────────────────────────────
@@ -181,6 +243,40 @@ export default function BookingDetailsScreen({ order, onBack, onOrderUpdated }) 
               <Text style={styles.descriptionText}>{order.description}</Text>
             </>
           ) : null}
+        </View>
+
+        <View style={styles.slotCard}>
+          <Text style={styles.sectionTitle}>Availability slot</Text>
+          {slotLoading ? (
+            <ActivityIndicator
+              size="small"
+              color={COLORS.blue}
+              style={styles.slotLoading}
+            />
+          ) : slotError ? (
+            <Text style={styles.slotError}>{slotError}</Text>
+          ) : (
+            <>
+              <Text style={styles.label}>SLOT DATE</Text>
+              <Text style={styles.date}>
+                {formatDate(slotDetails?.slotDate)}
+              </Text>
+              <Text style={styles.label}>TIME</Text>
+              <Text style={styles.originalTime}>
+                {formatTime(slotDetails?.startTime)} - {formatTime(slotDetails?.endTime)}
+              </Text>
+              <Text style={styles.label}>STATUS</Text>
+              <Text style={styles.slotStatus}>
+                {slotDetails?.status || '—'}
+              </Text>
+              {slotDetails?.remarks ? (
+                <>
+                  <Text style={styles.label}>REMARKS</Text>
+                  <Text style={styles.descriptionText}>{slotDetails.remarks}</Text>
+                </>
+              ) : null}
+            </>
+          )}
         </View>
 
         {/* Hour selector */}
@@ -275,7 +371,10 @@ export default function BookingDetailsScreen({ order, onBack, onOrderUpdated }) 
 
             <Pressable
               accessibilityRole="button"
-              onPress={() => setShowAvailability(true)}
+              onPress={() => navigation.navigate('PublishAvailability', {
+                order: currentOrder,
+                providerId,
+              })}
               style={({ pressed }) => [
                 styles.actionButton,
                 styles.suggestButton,
@@ -314,7 +413,8 @@ export default function BookingDetailsScreen({ order, onBack, onOrderUpdated }) 
         {/* Feedback modal */}
         <FeedbackScreen
           visible={feedbackVisible}
-          orderId={order.id}
+          orderId={orderId}
+          providerId={providerId}
           customerId={order.userid}
           onClose={() => setFeedbackVisible(false)}
           onSubmitted={() => {
@@ -433,6 +533,17 @@ const styles = StyleSheet.create({
   date: { color: COLORS.navy, fontSize: 15, fontWeight: '700', marginBottom: 16 },
   originalTime: { color: COLORS.navy, fontSize: 14, fontWeight: '600' },
   descriptionText: { color: COLORS.text, fontSize: 13, lineHeight: 18 },
+  slotCard: {
+    backgroundColor: COLORS.white,
+    borderRadius: 16,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    marginBottom: 22,
+  },
+  slotLoading: { marginVertical: 16 },
+  slotError: { color: COLORS.red, fontSize: 13, lineHeight: 18 },
+  slotStatus: { color: COLORS.green, fontSize: 14, fontWeight: '700' },
   section: { marginBottom: 22 },
   sectionTitle: { color: COLORS.navy, fontSize: 16, fontWeight: '800', marginBottom: 5 },
   sectionDescription: { color: COLORS.text, fontSize: 12, marginBottom: 12 },

@@ -21,6 +21,10 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import LoginScreen from './src/screens/LoginScreen';
 import BookedSlotsScreen from './src/screens/BookedSlotsScreen';
+import MyAvailabilityScreen from './src/screens/MyAvailabilityScreen';
+import PublishAvailabilityScreen from './src/screens/PublishAvailabilityScreen';
+import BookingDetailsScreen from './src/screens/BookingDetailsScreen';
+import FeedbackScreen from './src/screens/FeedbackScreen';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import auth from '@react-native-firebase/auth';
 
@@ -28,17 +32,29 @@ import auth from '@react-native-firebase/auth';
 const SCREENS = {
   Login: 'Login',
   Home: 'Home',
+  MyAvailability: 'MyAvailability',
+  PublishAvailability: 'PublishAvailability',
+  BookingDetails: 'BookingDetails',
+  Feedback: 'Feedback',
 };
 
 // ─── App ──────────────────────────────────────────────────────────────────────
 export default function App() {
   const [screen, setScreen] = useState(SCREENS.Login);
+  const [routeParams, setRouteParams] = useState({});
 
   // Lightweight navigation object shared with every screen.
   const navigation = {
-    navigate: (name) => setScreen(name),
-    replace: (name) => setScreen(name),
+    navigate: (name, params = {}) => {
+      setRouteParams(params);
+      setScreen(name);
+    },
+    replace: (name, params = {}) => {
+      setRouteParams(params);
+      setScreen(name);
+    },
     goBack: () => setScreen(SCREENS.Login),
+    route: { params: routeParams },
   };
 
   // Sign-out: clears all stored session data, returns to Login.
@@ -68,6 +84,58 @@ export default function App() {
   }
 
   switch (screen) {
+    case SCREENS.MyAvailability:
+      return (
+        <SafeAreaProvider>
+          <MyAvailabilityScreen
+            navigation={navigation}
+            onBack={() => setScreen(SCREENS.Home)}
+          />
+        </SafeAreaProvider>
+      );
+
+    case SCREENS.PublishAvailability:
+      return (
+        <SafeAreaProvider>
+          <PublishAvailabilityScreen
+            navigation={navigation}
+            order={routeParams.order}
+            slot={routeParams.slot}
+            onBack={() => setScreen(SCREENS.Home)}
+            onClose={() => setScreen(SCREENS.Home)}
+            onPublished={() => setScreen(SCREENS.Home)}
+          />
+        </SafeAreaProvider>
+      );
+
+    case SCREENS.BookingDetails:
+      return (
+        <SafeAreaProvider>
+          <BookingDetailsScreen
+            navigation={navigation}
+            order={routeParams.order || {
+              id: routeParams.orderId || routeParams.slotId,
+              providerId: routeParams.providerId,
+            }}
+            onBack={() => setScreen(SCREENS.Home)}
+            onOrderUpdated={() => setScreen(SCREENS.Home)}
+          />
+        </SafeAreaProvider>
+      );
+
+    case SCREENS.Feedback:
+      return (
+        <SafeAreaProvider>
+          <FeedbackScreen
+            visible
+            orderId={routeParams.orderId}
+            providerId={routeParams.providerId}
+            onClose={() => setScreen(SCREENS.Home)}
+            onSubmitted={() => setScreen(SCREENS.Home)}
+          />
+        </SafeAreaProvider>
+      );
+
     case SCREENS.Home:
       return (
         <SafeAreaProvider>

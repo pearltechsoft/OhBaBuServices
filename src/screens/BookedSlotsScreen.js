@@ -1,20 +1,9 @@
 /**
  * BookedSlotsScreen.js
  *
- * Displays all orders assigned to the logged-in provider/agent.
+ * Displays customer-booked slots for the logged-in provider.
  *
- * API: GET /ohbabu/orders/agent/{agentId}
- *      Returns an array of OrdersDTO.
- *
- * Key OrdersDTO fields used here:
- *   id           – order ID (int)
- *   description  – service description
- *   status       – "Open" | "Assigned" | "InProgress" | "Completed" | "Closed" | "Cancelled" …
- *   orderDate    – "YYYY-MM-DD"
- *   deliverySlot – "Morning" | "AfterNoon" | … | "Immediate"
- *   userid       – customer username
- *   customerphone
- *   rating       – not on OrdersDTO; pulled from FeedbackDTO when available
+ * API: GET /ohbabu/provider-slots/provider/{providerId}/booked-slots
  */
 
 import React, { useCallback, useEffect, useState } from 'react';
@@ -31,7 +20,7 @@ import { StatusBar } from 'expo-status-bar';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
-import { fetchOrdersByAgent } from '../../src/utils/api';
+import { fetchBookedSlotsByProvider } from '../../src/utils/api';
 import BookingDetailsScreen from './BookingDetailsScreen';
 
 // ─── Colour tokens ─────────────────────────────────────────────────────────────
@@ -59,6 +48,13 @@ function getStatusStyle(status) {
   return styles.pendingStatus;
 }
 
+function getStatusLabel(status) {
+  const s = (status || '').toLowerCase();
+  if (s === 'closed' || s === 'completed' || s.includes('rated')) return 'Closed';
+  if (s === 'assigned' || s === 'inprogress' || s === 'confirmed') return 'Confirmed';
+  return 'Pending';
+}
+
 function formatDate(dateStr) {
   if (!dateStr) return '—';
   try {
@@ -69,15 +65,28 @@ function formatDate(dateStr) {
   }
 }
 
+function formatTime(timeStr) {
+  if (!timeStr) return '—';
+  try {
+    const d = new Date(timeStr);
+    return d.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
+  } catch {
+    return timeStr;
+  }
+}
+
 // ─── BookingCard ──────────────────────────────────────────────────────────────
-function BookingCard({ order, onPress }) {
-  const displayDate = formatDate(order.orderDate || order.deliveryDate);
-  const displaySlot = order.deliverySlot || '—';
+function BookingCard({ item, onPress }) {
+  const displayDate = formatDate(item.slotDate);
+  const displayTime = item.startTime && item.endTime
+    ? `${formatTime(item.startTime)} - ${formatTime(item.endTime)}`
+    : '—';
+  const slotId = item.slotId;
 
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={`Open booking ${order.id}`}
+      accessibilityLabel={`Open booking ${slotId}`}
       onPress={onPress}
       style={({ pressed }) => [
         styles.bookingCard,
@@ -85,9 +94,9 @@ function BookingCard({ order, onPress }) {
       ]}
     >
       <View style={styles.cardHeader}>
-        <Text style={styles.bookingId}>#{order.id}</Text>
-        <View style={[styles.statusBadge, getStatusStyle(order.status)]}>
-          <Text style={styles.statusText}>{order.status || 'Open'}</Text>
+        <Text style={styles.bookingId}>#{slotId}</Text>
+        <View style={[styles.statusBadge, getStatusStyle(item.status)]}>
+          <Text style={styles.statusText}>{item.status || '—'}</Text>
         </View>
       </View>
 
@@ -97,16 +106,16 @@ function BookingCard({ order, onPress }) {
           <Text style={styles.infoValue}>{displayDate}</Text>
         </View>
         <View style={styles.infoColumn}>
-          <Text style={styles.infoLabel}>SLOT</Text>
-          <Text style={styles.infoValue}>{displaySlot}</Text>
+          <Text style={styles.infoLabel}>TIME</Text>
+          <Text style={styles.infoValue}>{displayTime}</Text>
+        </View>
+        <View style={styles.infoColumn}>
+          <Text style={styles.infoLabel}>DURATION</Text>
+          <Text style={styles.infoValue}>
+            {item.slotDurationMins ? `${item.slotDurationMins} min` : '—'}
+          </Text>
         </View>
       </View>
-
-      {order.description ? (
-        <Text style={styles.descriptionText} numberOfLines={2}>
-          {order.description}
-        </Text>
-      ) : null}
 
       <View style={styles.cardFooter}>
         <Text style={styles.viewDetails}>View details</Text>
@@ -118,55 +127,63 @@ function BookingCard({ order, onPress }) {
 
 // ─── Screen ───────────────────────────────────────────────────────────────────
 export default function BookedSlotsScreen({ navigation, onSignOut }) {
-  const [orders, setOrders] = useState([]);
+  const [slots, setSlots] = useState([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
-  const [selectedOrder, setSelectedOrder] = useState(null);
-  const [agentId, setAgentId] = useState('');
+  const [selectedSlot, setSelectedSlot] = useState(null);
+  const [providerId, setProviderId] = useState('');
 
-  // Load agent ID once from storage
+  // Resolve the numeric provider ID from the session.
   useEffect(() => {
-    AsyncStorage.getItem('username').then((id) => {
-      if (id) setAgentId(id);
-    });
-  }, []);
+    async function loadProviderId() {
+      const navigationProviderId = navigation?.route?.params?.providerId;
+      const agencyId = await AsyncStorage.getItem('agencyId');
+      const candidateId = navigationProviderId || agencyId;
+      const numericProviderId = Number(candidateId);
+      const id = Number.isInteger(numericProviderId) && numericProviderId > 0
+        ? String(numericProviderId)
+        : (__DEV__ ? '1003' : '');
+      setProviderId(id);
+    }
+    loadProviderId();
+  }, [navigation]);
 
-  // Fetch orders whenever agentId is resolved
+  // Fetch slots whenever the provider ID is resolved.
   useEffect(() => {
-    if (agentId) loadOrders();
-  }, [agentId]);
+    if (providerId) loadSlots();
+  }, [providerId]);
 
-  const loadOrders = useCallback(async () => {
-    if (!agentId) return;
+  const loadSlots = useCallback(async () => {
+    if (!providerId) return;
     setError('');
     try {
-      const data = await fetchOrdersByAgent(agentId);
-      // API returns an array of OrdersDTO
-      setOrders(Array.isArray(data) ? data : []);
+      const data = await fetchBookedSlotsByProvider(providerId);
+      setSlots(Array.isArray(data) ? data : []);
     } catch (err) {
-      console.error('[BookedSlots] fetchOrdersByAgent error:', err);
-      setError(err.message || 'Failed to load bookings.');
+      console.error('[BookedSlots] fetchBookedSlotsByProvider error:', err);
+      setError(err.message || 'Failed to load booked slots.');
     } finally {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [agentId]);
+  }, [providerId]);
 
   function handleRefresh() {
     setRefreshing(true);
-    loadOrders();
+    loadSlots();
   }
 
-  // ── Show booking details when a booking is selected ─────────────────────────
-  if (selectedOrder) {
+  // ── Show slot details when a slot is selected ───────────────────────────────
+  if (selectedSlot) {
     return (
       <BookingDetailsScreen
-        order={selectedOrder}
-        onBack={() => setSelectedOrder(null)}
+        order={selectedSlot}
+        navigation={navigation}
+        onBack={() => setSelectedSlot(null)}
         onOrderUpdated={() => {
-          setSelectedOrder(null);
-          loadOrders();
+          setSelectedSlot(null);
+          loadSlots();
         }}
       />
     );
@@ -181,7 +198,10 @@ export default function BookedSlotsScreen({ navigation, onSignOut }) {
         contentContainerStyle={styles.content}
         showsVerticalScrollIndicator={false}
         refreshControl={
-          <RefreshControl refreshing={refreshing} onRefresh={handleRefresh} />
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={handleRefresh}
+          />
         }
       >
         {/* Header */}
@@ -213,11 +233,23 @@ export default function BookedSlotsScreen({ navigation, onSignOut }) {
               <Text style={styles.summaryIconText}>B</Text>
             </View>
             <View>
-              <Text style={styles.summaryLabel}>Bookings loaded</Text>
-              <Text style={styles.summaryCount}>{orders.length}</Text>
+              <Text style={styles.summaryLabel}>Slots loaded</Text>
+              <Text style={styles.summaryCount}>{slots.length}</Text>
             </View>
           </View>
         )}
+
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Manage availability"
+          onPress={() => navigation.navigate('MyAvailability', { providerId })}
+          style={({ pressed }) => [
+            styles.manageAvailabilityButton,
+            pressed && styles.buttonPressed,
+          ]}
+        >
+          <Text style={styles.manageAvailabilityText}>Manage Availability</Text>
+        </Pressable>
 
         {/* Loading state */}
         {loading && (
@@ -234,7 +266,7 @@ export default function BookedSlotsScreen({ navigation, onSignOut }) {
             <Text style={styles.errorMessage}>{error}</Text>
             <Pressable
               accessibilityRole="button"
-              onPress={loadOrders}
+              onPress={loadSlots}
               style={styles.retryButton}
             >
               <Text style={styles.retryText}>Try again</Text>
@@ -243,36 +275,35 @@ export default function BookedSlotsScreen({ navigation, onSignOut }) {
         )}
 
         {/* Empty state */}
-        {!loading && !error && orders.length === 0 && (
+        {!loading && !error && slots.length === 0 && (
           <View style={styles.emptyCard}>
-            <Text style={styles.emptyTitle}>No bookings yet</Text>
+            <Text style={styles.emptyTitle}>No booked slots yet</Text>
             <Text style={styles.emptyText}>
-              Your assigned bookings will appear here.
+              Customer bookings will appear here.
             </Text>
           </View>
         )}
 
         {/* Booking list */}
-        {!loading && !error && orders.length > 0 && (
+        {!loading && !error && slots.length > 0 && (
           <>
             <View style={styles.sectionHeader}>
               <Text style={styles.sectionTitle}>Recent bookings</Text>
-              <Text style={styles.sectionCount}>{orders.length} items</Text>
+              <Text style={styles.sectionCount}>{slots.length} items</Text>
             </View>
 
-            {orders.map((order) => (
+            {slots.map((item, index) => (
               <BookingCard
-                key={String(order.id)}
-                order={order}
-                onPress={() => setSelectedOrder(order)}
+                key={(item.slotId || index).toString()}
+                item={item}
+                onPress={() => navigation.navigate('BookingDetails', {
+                  slotId: item.slotId,
+                  providerId,
+                })}
               />
             ))}
           </>
         )}
-
-        {agentId ? (
-          <Text style={styles.accountText}>Signed in as {agentId}</Text>
-        ) : null}
       </ScrollView>
     </SafeAreaView>
   );
@@ -330,6 +361,15 @@ const styles = StyleSheet.create({
   summaryIconText: { color: COLORS.white, fontSize: 19, fontWeight: '800' },
   summaryLabel: { color: '#D5E0F0', fontSize: 12, marginBottom: 4 },
   summaryCount: { color: COLORS.white, fontSize: 25, fontWeight: '800' },
+  manageAvailabilityButton: {
+    alignSelf: 'flex-end',
+    backgroundColor: COLORS.primary,
+    borderRadius: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    marginBottom: 22,
+  },
+  manageAvailabilityText: { color: COLORS.white, fontSize: 12, fontWeight: '800' },
   sectionHeader: {
     flexDirection: 'row',
     alignItems: 'center',

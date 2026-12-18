@@ -30,12 +30,28 @@ async function authHeaders(extra = {}) {
 
 async function request(method, path, body) {
   const headers = await authHeaders();
+  const isProviderSlotsRequest = path.startsWith('/provider-slots');
   const options = { method, headers };
   if (body !== undefined) {
     options.body = JSON.stringify(body);
   }
 
-  const response = await fetch(`${BASE_URL}${path}`, options);
+  const targetUrl = isProviderSlotsRequest
+    ? `https://ohbabu.com/ohbabu${path}`
+    : `${BASE_URL}${path}`;
+
+  console.log('[API] Request', {
+    method,
+    url: targetUrl,
+    authorization: options.headers.Authorization,
+  });
+  if (
+    !options.headers.Authorization
+    || options.headers.Authorization.includes('undefined')
+  ) {
+    console.warn('WARNING: No valid token found for request');
+  }
+  const response = await fetch(targetUrl, options);
 
   if (response.status === 401) {
     throw new Error('Unauthorized');
@@ -43,37 +59,60 @@ async function request(method, path, body) {
 
   if (!response.ok) {
     const text = await response.text();
+    try {
+      const parsed = JSON.parse(text);
+      if (parsed && parsed.status === 403) {
+        throw new Error(
+          'Access denied by server (403 Forbidden). Please sign out and sign in again, or check backend permissions.'
+        );
+      }
+    } catch (e) {
+      if (e instanceof Error && e.message.startsWith('Access denied by server')) {
+        throw e;
+      }
+      throw new Error(text || `HTTP ${response.status}`);
+    }
     throw new Error(text || `HTTP ${response.status}`);
   }
 
-  // Some endpoints return plain text (status strings, deleted IDs, etc.)
-  const contentType = response.headers.get('content-type') || '';
-  if (contentType.includes('application/json')) {
-    return response.json();
+  const text = await response.text();
+  if (!text) return null;
+  try {
+    return JSON.parse(text);
+  } catch (e) {
+    return text;
   }
-  return response.text();
 }
-
-// ─── Firebase / Auth ──────────────────────────────────────────────────────────
 
 /**
- * Exchange a Firebase ID token for OhBaBu access + refresh tokens.
- * POST /ohbabu/user/fcb
+ * Exchange a Firebase ID token for an OhBaBu backend access token.
+ * POST /user/fcb
  * @param {string} idToken
- * @returns {{ accessToken: string, refreshToken: string }}
  */
 export async function exchangeFirebaseToken(idToken) {
+  if (!idToken) {
+    throw new Error('Firebase ID token is required.');
+  }
+
   const response = await fetch(`${BASE_URL}/user/fcb`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
     body: JSON.stringify({ idToken }),
   });
+
   if (!response.ok) {
     const text = await response.text();
-    throw new Error(`Backend authentication failed: ${response.status} – ${text}`);
+    throw new Error(text || `HTTP ${response.status}`);
   }
-  return response.json();
+
+  const data = await response.json();
+  console.log('[API] exchangeFirebaseToken response', data);
+  return data;
 }
+
 
 // ─── User Preferences ─────────────────────────────────────────────────────────
 
@@ -150,6 +189,25 @@ export async function fetchSlotsByProvider(providerId) {
 }
 
 /**
+ * Get customer-booked slots for a provider.
+ * GET /provider-slots/provider/{providerId}/booked-slots
+ * @param {number|string} providerId
+ */
+export async function fetchBookedSlotsByProvider(providerId) {
+  return request('GET', `/provider-slots/provider/${providerId}/booked-slots`);
+}
+
+/**
+ * Get a single slot by its ID for a provider.
+ * GET /provider-slots/provider/{providerId}/{slotId}
+ * @param {number|string} providerId
+ * @param {number|string} slotId
+ */
+export async function fetchSlotById(providerId, slotId) {
+  return request('GET', `/provider-slots/provider/${providerId}/${slotId}`);
+}
+
+/**
  * Create a new availability slot for a provider.
  * POST /provider-slots/provider/{providerId}
  *
@@ -206,4 +264,3 @@ export async function deleteProviderSlot(providerId, slotId) {
 export async function submitFeedback(feedbackData) {
   return request('POST', '/feedback', feedbackData);
 }
-

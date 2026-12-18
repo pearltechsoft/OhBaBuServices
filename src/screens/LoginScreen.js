@@ -7,9 +7,8 @@
  *  1. Provider enters 10-digit Indian mobile number.
  *  2. Firebase sends an OTP SMS.
  *  3. Provider enters the 6-digit OTP.
- *  4. On success, Firebase ID token is exchanged with the OhBaBu backend
- *     (/ohbabu/user/fcb) for JWT access + refresh tokens.
- *  5. Tokens and user preferences are stored in AsyncStorage.
+ *  4. On success, the Firebase ID token and user preferences are stored in
+ *     AsyncStorage.
  *  6. Screen navigates to "Home" (BookedSlots).
  *
  * NOTE: Firebase credentials will be added later.  The auth import is kept
@@ -170,7 +169,7 @@ export default function LoginScreen({ navigation }) {
     }
   }
 
-  // ── Step 3: Backend exchange + store tokens + navigate ─────────────────────
+  // ── Step 3: Exchange Firebase token + store session + navigate ─────────────
   async function handlePhoneAuthSuccess(firebaseUser) {
     isOtpFlowActive.current = false;
     setLoading(true);
@@ -178,9 +177,13 @@ export default function LoginScreen({ navigation }) {
       // 1. Get Firebase ID token
       const idToken = await firebaseUser.getIdToken(true);
 
-      // 2. Exchange with OhBaBu backend
-      const { accessToken, refreshToken } = await exchangeFirebaseToken(idToken);
-      if (!accessToken) throw new Error('No access token received from the server.');
+      // 2. Exchange it for the backend access token.
+      const authResponse = await exchangeFirebaseToken(idToken);
+      const accessToken = authResponse?.accessToken || authResponse?.token;
+      if (!accessToken) {
+        throw new Error('No access token received from the server.');
+      }
+      await AsyncStorage.setItem('token', accessToken);
 
       // 3. Derive username from phone number (strip +91 country code)
       const rawPhone = firebaseUser.phoneNumber || '';
@@ -188,12 +191,8 @@ export default function LoginScreen({ navigation }) {
         ? rawPhone.substring(3)
         : rawPhone.replace(/^\+/, '');
 
-      // 4. Persist to AsyncStorage
-      await AsyncStorage.multiSet([
-        ['token', accessToken],
-        ['reftoken', refreshToken],
-        ['username', username],
-      ]);
+      // 4. Persist the provider identity for subsequent API calls.
+      await AsyncStorage.setItem('username', username);
 
       // 5. Fetch and store user preferences (agencyId, language, theme, name)
       try {
@@ -530,4 +529,3 @@ const styles = StyleSheet.create({
     marginTop: 50,
   },
 });
-

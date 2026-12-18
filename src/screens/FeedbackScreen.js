@@ -50,17 +50,18 @@ const COLORS = {
 export default function FeedbackScreen({
   visible,
   orderId,
+  providerId,
   customerId,
   onClose,
   onSubmitted,
 }) {
   const [rating, setRating] = useState(0);
-  const [description, setDescription] = useState('');
+  const [feedbackText, setFeedbackText] = useState('');
   const [loading, setLoading] = useState(false);
 
   function resetState() {
     setRating(0);
-    setDescription('');
+    setFeedbackText('');
   }
 
   function handleClose() {
@@ -80,9 +81,9 @@ export default function FeedbackScreen({
       const username = await AsyncStorage.getItem('username');
 
       await submitFeedback({
-        userid: username || '',
+        userid: providerId || username || '',
         orderid: typeof orderId === 'string' ? parseInt(orderId, 10) : orderId,
-        details: description.trim(),
+        details: feedbackText.trim(),
         rating,
       });
 
@@ -144,8 +145,8 @@ export default function FeedbackScreen({
           <TextInput
             accessibilityLabel="Feedback description"
             style={styles.description}
-            value={description}
-            onChangeText={setDescription}
+            value={feedbackText}
+            onChangeText={setFeedbackText}
             placeholder="Write your feedback..."
             placeholderTextColor={COLORS.text}
             multiline
